@@ -2,13 +2,16 @@ package com.example.demo;
 
 import static org.junit.jupiter.api.Assertions.assertEquals;
 import static org.junit.jupiter.api.Assertions.assertFalse;
+import static org.junit.jupiter.api.Assertions.assertTrue;
 
 import java.io.IOException;
 import java.net.InetAddress;
 import java.net.InetSocketAddress;
 import java.nio.charset.StandardCharsets;
+import java.util.List;
 import java.util.Map;
 import java.util.concurrent.ConcurrentHashMap;
+import java.util.concurrent.ExecutorService;
 import java.util.concurrent.Executors;
 
 import org.apache.camel.CamelContext;
@@ -18,16 +21,19 @@ import org.apache.camel.ProducerTemplate;
 import org.apache.camel.builder.AdviceWith;
 import org.apache.camel.component.mock.MockEndpoint;
 import org.apache.camel.model.ChoiceDefinition;
+import org.apache.camel.support.DefaultExchange;
 import org.apache.camel.test.spring.junit5.CamelSpringBootTest;
 import org.apache.camel.test.spring.junit5.MockEndpointsAndSkip;
 import org.apache.camel.test.spring.junit5.UseAdviceWith;
 import org.junit.jupiter.api.AfterAll;
+import org.junit.jupiter.api.BeforeAll;
 import org.junit.jupiter.api.BeforeEach;
 import org.junit.jupiter.api.Test;
 import org.springframework.beans.factory.annotation.Autowired;
 import org.springframework.boot.test.context.SpringBootTest;
 import org.springframework.boot.test.web.client.TestRestTemplate;
 import org.springframework.http.HttpStatus;
+import org.springframework.http.MediaType;
 import org.springframework.test.annotation.DirtiesContext;
 import org.springframework.test.context.DynamicPropertyRegistry;
 import org.springframework.test.context.DynamicPropertySource;
@@ -53,10 +59,14 @@ class MySimpleCamelRouterTest {
 
     private static final Stub HEALTHY = new Stub(200, 0);
     private static final Map<String, Stub> STUBS = new ConcurrentHashMap<>();
+    private static final List<String> SUPPLIERS = List.of("car", "flight", "hotel");
     private static HttpServer suppliers;
+    private static ExecutorService supplierThreads;
 
     @Autowired
     private CamelContext context;
+    @Autowired
+    private MySimpleCamelRouter router;
     @Autowired
     private ProducerTemplate template;
     @Autowired
@@ -73,16 +83,13 @@ class MySimpleCamelRouterTest {
     @EndpointInject("mock:trips")
     private MockEndpoint trips;
 
-    @DynamicPropertySource
-    static void startSuppliers(DynamicPropertyRegistry registry) throws IOException {
+    /** One server for all tests, although each test has its own Spring context. */
+    @BeforeAll
+    static void startSuppliers() throws IOException {
         suppliers = HttpServer.create(new InetSocketAddress(InetAddress.getLoopbackAddress(), 0), 0);
-        suppliers.setExecutor(Executors.newCachedThreadPool(task -> {
-            Thread thread = new Thread(task);
-            thread.setDaemon(true);
-            return thread;
-        }));
-        suppliers.start();
-        for (String name : new String[] {"car", "flight", "hotel"}) {
+        supplierThreads = Executors.newCachedThreadPool();
+        suppliers.setExecutor(supplierThreads);
+        for (String name : SUPPLIERS) {
             suppliers.createContext("/" + name, call -> {
                 Stub stub = STUBS.getOrDefault(name, HEALTHY);
                 try {
@@ -95,20 +102,28 @@ class MySimpleCamelRouterTest {
                 call.getResponseBody().write(body);
                 call.close();
             });
-            registry.add(name + ".booking.url",
-                    () -> "http://localhost:" + suppliers.getAddress().getPort() + "/" + name);
         }
+        suppliers.start();
     }
 
     @AfterAll
     static void stopSuppliers() {
         suppliers.stop(0);
+        supplierThreads.shutdownNow();
+    }
+
+    @DynamicPropertySource
+    static void supplierUrls(DynamicPropertyRegistry registry) {
+        for (String name : SUPPLIERS) {
+            registry.add(name + ".booking.url",
+                    () -> "http://localhost:" + suppliers.getAddress().getPort() + "/" + name);
+        }
     }
 
     @BeforeEach
     void startWithoutKafka() throws Exception {
         STUBS.clear();
-        for (String name : new String[] {"car", "flight", "hotel"}) {
+        for (String name : SUPPLIERS) {
             AdviceWith.adviceWith(context, "bookTrip-kafka-" + name,
                     a -> a.replaceFromWith("direct:" + name + "_output"));
         }
@@ -159,50 +174,92 @@ class MySimpleCamelRouterTest {
     @Test
     void asyncResponsesOfParallelTripsAreNotMixed() throws Exception {
         trips.expectedMessageCount(2);
+        Map<String, Object> trip1 = requestAsyncTrip();
+        Map<String, Object> trip2 = requestAsyncTrip();
 
-        reply("car", "trip-1");
-        reply("car", "trip-2");
-        reply("flight", "trip-2");
-        reply("flight", "trip-1");
-        reply("hotel", "trip-1");
-        reply("hotel", "trip-2");
+        reply("car", trip1);
+        reply("car", trip2);
+        reply("flight", trip2);
+        reply("flight", trip1);
+        reply("hotel", trip1);
+        reply("hotel", trip2);
 
         trips.assertIsSatisfied();
         for (Exchange trip : trips.getExchanges()) {
+            assertEquals("size", trip.getProperty(Exchange.AGGREGATED_COMPLETED_BY));
             assertTrip(objectMapper.readTree(trip.getIn().getBody(String.class)),
                     trip.getProperty(Exchange.AGGREGATED_CORRELATION_KEY, String.class));
         }
     }
 
     @Test
-    void incompleteAsyncTripIsClosedByTimeout() throws Exception {
+    void incompleteAsyncTripIsReportedOnceAndLateResponseIsIgnored() throws Exception {
         trips.expectedMessageCount(1);
-
-        reply("car", "trip-1");
-        reply("hotel", "trip-1");
-
+        Map<String, Object> trip = requestAsyncTrip();
+        reply("car", trip);
+        reply("hotel", trip);
         trips.assertIsSatisfied();
-        Exchange trip = trips.getExchanges().get(0);
-        assertEquals("timeout", trip.getProperty(Exchange.AGGREGATED_COMPLETED_BY));
-        assertEquals(2, trip.getProperty(Exchange.AGGREGATED_SIZE, Integer.class));
+
+        reply("flight", trip);
+
+        // Longer than the timeout check of the aggregator, which runs every second
+        trips.setAssertPeriod(2000);
+        trips.assertIsSatisfied();
+        Exchange incomplete = trips.getExchanges().get(0);
+        assertEquals("timeout", incomplete.getProperty(Exchange.AGGREGATED_COMPLETED_BY));
+        assertEquals(2, objectMapper.readTree(incomplete.getIn().getBody(String.class)).size());
     }
 
-    /** Kafka delivers header values as bytes. */
-    private void reply(String supplier, String tripId) {
-        template.sendBodyAndHeader("direct:" + supplier + "_output", booking(supplier, tripId),
-                "tripId", tripId.getBytes(StandardCharsets.UTF_8));
+    @Test
+    void asyncTripWithoutAnyResponseIsReported() throws Exception {
+        trips.expectedMessageCount(1);
+
+        requestAsyncTrip();
+
+        trips.assertIsSatisfied();
+        assertEquals("[]", trips.getExchanges().get(0).getIn().getBody(String.class));
+    }
+
+    @Test
+    void responseDoesNotExtendTheDeadline() {
+        Exchange response = new DefaultExchange(context);
+        response.getIn().setHeader("tripDeadline",
+                String.valueOf(System.currentTimeMillis() + 500).getBytes(StandardCharsets.UTF_8));
+        long left = router.millisUntilDeadline(response);
+        assertTrue(left > 0 && left <= 500, "Expected the remaining time, but got " + left);
+
+        response.getIn().setHeader("tripDeadline", System.currentTimeMillis() - 500);
+        assertEquals(1, router.millisUntilDeadline(response));
+    }
+
+    /** Sends a request and returns its Kafka headers. Kafka delivers header values as bytes. */
+    private Map<String, Object> requestAsyncTrip() throws Exception {
+        int sent = carInput.getReceivedCounter();
+        carInput.expectedMessageCount(sent + 1);
+        http.getForEntity("/camel/asyncBookTrip", JsonNode.class);
+        carInput.assertIsSatisfied();
+        var message = carInput.getExchanges().get(sent).getIn();
+        return Map.of(
+                "tripId", message.getHeader("tripId", String.class).getBytes(StandardCharsets.UTF_8),
+                "tripDeadline", message.getHeader("tripDeadline", String.class).getBytes(StandardCharsets.UTF_8));
+    }
+
+    private void reply(String supplier, Map<String, Object> headers) {
+        String tripId = new String((byte[]) headers.get("tripId"), StandardCharsets.UTF_8);
+        template.sendBodyAndHeaders("direct:" + supplier + "_output", booking(supplier, tripId), headers);
     }
 
     private void assertBadGateway() {
         var response = http.getForEntity("/camel/bookTrip", JsonNode.class);
 
         assertEquals(HttpStatus.BAD_GATEWAY, response.getStatusCode());
+        assertTrue(response.getHeaders().getContentType().isCompatibleWith(MediaType.APPLICATION_JSON));
         assertFalse(response.getBody().path("error").asText().isEmpty());
     }
 
     private static void assertTrip(JsonNode trip, String owner) {
         assertEquals(3, trip.size());
-        for (String name : new String[] {"car", "flight", "hotel"}) {
+        for (String name : SUPPLIERS) {
             assertEquals(owner, trip.findPath(name).asText());
         }
     }
