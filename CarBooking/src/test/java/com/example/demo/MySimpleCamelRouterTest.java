@@ -5,6 +5,8 @@ import static org.junit.jupiter.api.Assertions.assertFalse;
 import static org.junit.jupiter.api.Assertions.assertTrue;
 
 import java.nio.charset.StandardCharsets;
+import java.time.LocalDate;
+import java.util.Map;
 
 import org.apache.camel.CamelContext;
 import org.apache.camel.EndpointInject;
@@ -20,6 +22,7 @@ import org.junit.jupiter.api.Test;
 import org.springframework.beans.factory.annotation.Autowired;
 import org.springframework.boot.test.context.SpringBootTest;
 import org.springframework.boot.test.web.client.TestRestTemplate;
+import org.springframework.http.HttpMethod;
 import org.springframework.http.HttpStatus;
 import org.springframework.test.annotation.DirtiesContext;
 
@@ -68,7 +71,7 @@ class MySimpleCamelRouterTest {
         kafkaOutput.expectedMessageCount(1);
 
         // Kafka delivers header values as bytes
-        template.sendBodyAndHeader("direct:car_input", "New async request",
+        template.sendBodyAndHeader("direct:car_input", "{}",
                 "tripId", "trip-1".getBytes(StandardCharsets.UTF_8));
 
         kafkaOutput.assertIsSatisfied();
@@ -79,11 +82,53 @@ class MySimpleCamelRouterTest {
         assertBooking(objectMapper.readTree(body));
     }
 
+    @Test
+    void bookingIsCreatedAndCancelled() {
+        String startDate = LocalDate.now().plusDays(5).toString();
+
+        var created = http.postForEntity("/camel/cars/bookings",
+                Map.of("tripId", "trip-1", "destination", "Rome", "startDate", startDate), JsonNode.class);
+
+        assertEquals(HttpStatus.CREATED, created.getStatusCode());
+        assertBooking(created.getBody());
+        assertEquals("Rome", created.getBody().path("destination").asText());
+        assertEquals(startDate, created.getBody().path("startDate").asText());
+
+        var cancelled = http.exchange("/camel/cars/bookings/trip-1", HttpMethod.DELETE, null, String.class);
+        assertEquals(HttpStatus.NO_CONTENT, cancelled.getStatusCode());
+    }
+
+    @Test
+    void impossibleRequestIsRefusedWithReason() {
+        var soldOut = http.postForEntity("/camel/cars/bookings",
+                Map.of("tripId", "trip-1", "travellers", 51), JsonNode.class);
+        assertEquals(HttpStatus.CONFLICT, soldOut.getStatusCode());
+        assertFalse(soldOut.getBody().path("error").asText().isEmpty());
+
+        var invalid = http.getForEntity("/camel/cars/offers?travellers=0", JsonNode.class);
+        assertEquals(HttpStatus.BAD_REQUEST, invalid.getStatusCode());
+        assertEquals("travellers must be from 1 to 500", invalid.getBody().path("error").asText());
+    }
+
+    @Test
+    void kafkaBookingReplyContainsStatus() throws Exception {
+        kafkaOutput.expectedMessageCount(1);
+
+        template.sendBodyAndHeader("direct:car_input", "{\"tripId\": \"trip-1\", \"travellers\": 51}",
+                "operation", "book".getBytes(StandardCharsets.UTF_8));
+
+        kafkaOutput.assertIsSatisfied();
+        JsonNode reply = objectMapper.readTree(kafkaOutput.getExchanges().get(0).getIn().getBody(String.class));
+        assertEquals("car", reply.path("supplier").asText());
+        assertEquals(409, reply.path("status").asInt());
+    }
+
     private static void assertBooking(JsonNode booking) {
         assertTrue(booking.path("bookingId").isInt());
         assertFalse(booking.path("car").asText().isEmpty());
         assertFalse(booking.path("startDate").asText().isEmpty());
         assertFalse(booking.path("endDate").asText().isEmpty());
         assertTrue(booking.path("price").asInt() > 0);
+        assertFalse(booking.path("destination").asText().isEmpty());
     }
 }

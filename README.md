@@ -76,6 +76,36 @@ docker logs trip-booking-app | grep <tripId>
 ```
 If not all three responses arrive within 10 seconds (`trip.aggregation.timeout`), the app logs an incomplete trip as a warning.
 
+#### Trip operations
+`bookTrip` and `asyncBookTrip` return a random sample and store nothing, so you can use them for load tests. The optional query parameters `destination`, `startDate`, `endDate` (`yyyy-MM-dd`) and `travellers` work here too.
+
+The operations below work with real bookings. The apps keep them in memory, so they are lost after a restart, and you can run only one instance of each app.
+
+| Operation | Request |
+|---|---|
+| Search offers | `GET /camel/trips/offers` with the query parameters above |
+| Create a trip over HTTP | `POST /camel/trips` |
+| Create a trip over Kafka | `POST /camel/trips?async=true` returns `202`, then read the trip to get the result |
+| List trips, read a trip | `GET /camel/trips`, `GET /camel/trips/{tripId}` |
+| Cancel a trip | `DELETE /camel/trips/{tripId}` |
+
+All fields are optional. Missing values are random, and without a `car`, `flight` or `hotel` name the cheapest one is booked:
+```
+curl -X POST http://127.0.0.1:8080/camel/trips -H 'Content-Type: application/json' \
+  -d '{"destination": "Rome", "travellers": 2, "hotel": "Hilton"}'
+```
+Cars, seats and rooms are limited (`car.stock`, `flight.stock` and `hotel.stock` in `application.properties`). If one app cannot confirm its part, the trip booking app cancels the bookings in the other apps (Saga pattern). To see this in Jaeger, book for 30 people: there are enough cars and seats, but not enough rooms.
+```
+curl -X POST http://127.0.0.1:8080/camel/trips -H 'Content-Type: application/json' -d '{"travellers": 30}'
+```
+| Trip status | Meaning | HTTP status of `POST` |
+|---|---|---|
+| `PENDING` | Waiting for the Kafka responses | `202` |
+| `CONFIRMED` | All three bookings are made | `201` |
+| `REJECTED` | Something is sold out, the other bookings are cancelled | `409` |
+| `FAILED` | An app did not answer correctly or in time, the bookings are cancelled | `502` |
+| `CANCELLED` | Cancelled with `DELETE` | |
+
 #### Unit tests
 The tests run the real Camel routes and need no Kafka broker:
 ```
