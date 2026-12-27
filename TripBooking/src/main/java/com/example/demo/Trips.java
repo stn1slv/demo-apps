@@ -43,9 +43,9 @@ public class Trips {
     }
 
     private static Trip completed(Trip trip, List<Reply> replies) {
-        List<Reply> failed = replies.stream().filter(reply -> !reply.isSuccessful()).toList();
+        List<Reply> failed = replies.stream().filter(reply -> !reply.isBooking()).toList();
         Map<String, JsonNode> bookings = new LinkedHashMap<>();
-        replies.stream().filter(Reply::isSuccessful).forEach(reply -> bookings.put(reply.supplier(), reply.body()));
+        replies.stream().filter(Reply::isBooking).forEach(reply -> bookings.put(reply.supplier(), reply.body()));
         if (failed.isEmpty() && bookings.keySet().containsAll(SUPPLIERS)) {
             int totalPrice = bookings.values().stream().mapToInt(booking -> booking.path("price").asInt()).sum();
             return new Trip(trip.tripId(), Status.CONFIRMED, trip.request(), bookings, totalPrice, null);

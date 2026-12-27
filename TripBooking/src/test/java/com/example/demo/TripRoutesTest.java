@@ -29,6 +29,9 @@ import org.junit.jupiter.api.AfterAll;
 import org.junit.jupiter.api.BeforeAll;
 import org.junit.jupiter.api.BeforeEach;
 import org.junit.jupiter.api.Test;
+import org.junit.jupiter.params.ParameterizedTest;
+import org.junit.jupiter.params.provider.NullSource;
+import org.junit.jupiter.params.provider.ValueSource;
 import org.springframework.beans.factory.annotation.Autowired;
 import org.springframework.boot.test.context.SpringBootTest;
 import org.springframework.boot.test.web.client.TestRestTemplate;
@@ -174,6 +177,18 @@ class TripRoutesTest {
     }
 
     @Test
+    void successWithoutBookingIsAFailure() {
+        STATUS.put("car", 204);
+
+        var response = create(Map.of(), false);
+
+        assertEquals(HttpStatus.BAD_GATEWAY, response.getStatusCode());
+        assertEquals("FAILED", response.getBody().path("status").asText());
+        assertEquals("car: no valid answer", response.getBody().path("error").asText());
+        assertBookingsCancelled(response.getBody().path("tripId").asText());
+    }
+
+    @Test
     void failedCancellationCanBeRepeated() {
         String id = create(Map.of(), false).getBody().path("tripId").asText();
         CANCEL_STATUS.put("flight", 500);
@@ -234,6 +249,22 @@ class TripRoutesTest {
         reply("hotel", 409, headers);
 
         awaitStatus(id(headers), "REJECTED");
+        awaitBookingsCancelled(id(headers));
+    }
+
+    @ParameterizedTest
+    @NullSource
+    @ValueSource(strings = {"not JSON", "null", "[]", "{\"supplier\": \"hotel\", \"status\": 201, \"body\": null}"})
+    void invalidAsyncReplyIsAFailure(String hotelReply) throws Exception {
+        Map<String, Object> headers = createAsync();
+
+        reply("car", 201, headers);
+        reply("flight", 201, headers);
+        template.sendBodyAndHeaders("direct:hotel_output", hotelReply, headers);
+
+        awaitStatus(id(headers), "FAILED");
+        assertEquals("hotel: no valid answer",
+                http.getForObject("/camel/trips/" + id(headers), JsonNode.class).path("error").asText());
         awaitBookingsCancelled(id(headers));
     }
 

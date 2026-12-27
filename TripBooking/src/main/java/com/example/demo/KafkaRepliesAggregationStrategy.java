@@ -37,8 +37,9 @@ public class KafkaRepliesAggregationStrategy implements AggregationStrategy {
         return replies(trip).keySet().containsAll(Trips.SUPPLIERS);
     }
 
+    /** The received replies by booking app, as text. A reply can be invalid or null. */
     @SuppressWarnings("unchecked")
-    private static Map<String, String> replies(Exchange trip) {
+    static Map<String, String> replies(Exchange trip) {
         return trip.getProperty(REPLIES, Map.class);
     }
 }

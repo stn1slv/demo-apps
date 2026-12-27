@@ -9,6 +9,11 @@ public record Reply(String supplier, int status, JsonNode body) {
         return status >= 200 && status < 300;
     }
 
+    /** A booking app confirms a booking only if it also sends the booking. */
+    boolean isBooking() {
+        return isSuccessful() && body != null && body.isObject();
+    }
+
     boolean isRefused() {
         return status == 409;
     }

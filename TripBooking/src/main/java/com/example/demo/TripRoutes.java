@@ -108,11 +108,12 @@ public class TripRoutes extends RouteBuilder {
                         .process(exchange -> setTrip(exchange, 502))
                 .end();
 
-        // Body: all replies of the trip as a JSON array
         from("direct:completeAsyncTrip").routeId("completeAsyncTrip")
                 .setProperty(TRIP_ID, exchangeProperty(Exchange.AGGREGATED_CORRELATION_KEY))
                 .process(exchange -> exchange.getIn().setBody(
-                        List.of(objectMapper.readValue(exchange.getIn().getBody(String.class), Reply[].class))))
+                        KafkaRepliesAggregationStrategy.replies(exchange).entrySet().stream()
+                                .map(reply -> readKafkaReply(tripId(exchange), reply.getKey(), reply.getValue()))
+                                .toList()))
                 .to("direct:completeTrip");
 
         // Body: list of replies
@@ -187,6 +188,17 @@ public class TripRoutes extends RouteBuilder {
             }
         }
         message.setBody(new Reply(exchange.getProperty("supplier", String.class), status, body));
+    }
+
+    /** An invalid reply counts as a failure, so that the trip is completed and its bookings are cancelled. */
+    private Reply readKafkaReply(String tripId, String supplier, String json) {
+        try {
+            Reply reply = objectMapper.readValue(json, Reply.class);
+            return new Reply(supplier, reply.status(), reply.body());
+        } catch (Exception e) {
+            log.error("Trip {}: no valid Kafka reply from the {} booking app: {}", tripId, supplier, e.getMessage());
+            return new Reply(supplier, 0, null);
+        }
     }
 
     private void createTrip(Exchange exchange) {
