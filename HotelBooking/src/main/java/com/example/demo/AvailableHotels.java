@@ -21,14 +21,9 @@ public class AvailableHotels {
 
     @Handler
     public String getAvailableHotel() {
+        // Keep the JSON on one line: Filebeat reads each log line as a separate record
         return String.format("""
-                {
-                    "bookingId": %d,
-                    "hotel": "%s",
-                    "startDate": "12-11-2018",
-                    "endDate": "15-11-2018",
-                    "price": %d
-                }""",
+                {"bookingId": %d, "hotel": "%s", "startDate": "12-11-2018", "endDate": "15-11-2018", "price": %d}""",
                 RANDOM.nextInt(1000),
                 HOTELS.get(RANDOM.nextInt(HOTELS.size())),
                 RANDOM.nextInt(150) + 150
