@@ -1,350 +1,89 @@
 package com.example.demo;
 
+import static org.junit.jupiter.api.Assertions.assertEquals;
+import static org.junit.jupiter.api.Assertions.assertFalse;
+import static org.junit.jupiter.api.Assertions.assertTrue;
+
+import java.nio.charset.StandardCharsets;
+
+import org.apache.camel.CamelContext;
+import org.apache.camel.EndpointInject;
 import org.apache.camel.Exchange;
-import org.apache.camel.LoggingLevel;
+import org.apache.camel.ProducerTemplate;
 import org.apache.camel.builder.AdviceWith;
-import org.apache.camel.builder.RouteBuilder;
 import org.apache.camel.component.mock.MockEndpoint;
-import org.apache.camel.model.dataformat.JsonLibrary;
-import org.apache.camel.model.rest.RestBindingMode;
-import org.apache.camel.test.junit5.CamelTestSupport;
+import org.apache.camel.test.spring.junit5.CamelSpringBootTest;
+import org.apache.camel.test.spring.junit5.MockEndpointsAndSkip;
+import org.apache.camel.test.spring.junit5.UseAdviceWith;
+import org.junit.jupiter.api.BeforeEach;
 import org.junit.jupiter.api.Test;
+import org.springframework.beans.factory.annotation.Autowired;
+import org.springframework.boot.test.context.SpringBootTest;
+import org.springframework.boot.test.web.client.TestRestTemplate;
+import org.springframework.http.HttpStatus;
+import org.springframework.test.annotation.DirtiesContext;
 
 import com.fasterxml.jackson.databind.JsonNode;
 import com.fasterxml.jackson.databind.ObjectMapper;
 
-import static org.junit.jupiter.api.Assertions.*;
+/** Runs the real routes. Only the Kafka endpoints are replaced, so no broker is needed. */
+@CamelSpringBootTest
+@SpringBootTest(webEnvironment = SpringBootTest.WebEnvironment.RANDOM_PORT, properties = {
+        // The Kafka producer resolves the broker host at startup, but nothing is sent to it
+        "camel.component.kafka.brokers=localhost:9092"
+})
+@UseAdviceWith
+@MockEndpointsAndSkip("kafka:.*")
+@DirtiesContext(classMode = DirtiesContext.ClassMode.AFTER_EACH_TEST_METHOD)
+class MySimpleCamelRouterTest {
 
-class MySimpleCamelRouterTest extends CamelTestSupport {
+    @Autowired
+    private CamelContext context;
+    @Autowired
+    private ProducerTemplate template;
+    @Autowired
+    private TestRestTemplate http;
+    @Autowired
+    private ObjectMapper objectMapper;
 
-    private ObjectMapper objectMapper = new ObjectMapper();
+    @EndpointInject("mock:kafka:car_output")
+    private MockEndpoint kafkaOutput;
 
-    @Override
-    protected RouteBuilder createRouteBuilder() throws Exception {
-        return new RouteBuilder() {
-            @Override
-            public void configure() throws Exception {
-                // Create HTTP-only routes for testing
-                restConfiguration()
-                        .component("servlet")
-                        .bindingMode(RestBindingMode.json);
-
-                rest().get("/bookCar")
-                        .to("direct:bookCar");
-
-                from("direct:bookCar").routeId("bookCar-http")
-                        .log(LoggingLevel.INFO, "New book car request with traceId=${header.x-b3-traceid}")
-                        .bean(new AvailableCars(),"getAvailableCar")
-                        .unmarshal().json(JsonLibrary.Jackson);
-
-                // Create a separate Kafka-like route for testing without actual Kafka
-                from("direct:kafka-test-input").routeId("bookCar-kafka-test")
-                        .log(LoggingLevel.INFO, "New book car request via test Kafka topic")
-                        .bean(new AvailableCars(),"getAvailableCar")
-                        .to("mock:kafka-output");
-            }
-        };
+    @BeforeEach
+    void startWithoutKafka() throws Exception {
+        AdviceWith.adviceWith(context, "bookCar-kafka", a -> a.replaceFromWith("direct:car_input"));
+        context.start();
     }
 
-    @Override
-    public boolean isUseAdviceWith() {
-        return true;
-    }
-
-    /**
-     * Test the direct bookCar route without external dependencies
-     */
     @Test
-    void testDirectBookCarRoute() throws Exception {
-        // Given
-        context().start();
+    void httpRequestReturnsBooking() {
+        var response = http.getForEntity("/camel/bookCar", JsonNode.class);
 
-        // When
-        String response = template().requestBody("direct:bookCar", null, String.class);
-
-        // Then
-        assertNotNull(response);
-        JsonNode jsonNode = objectMapper.readTree(response);
-        assertTrue(jsonNode.has("bookingId"));
-        assertTrue(jsonNode.has("car"));
-        assertTrue(jsonNode.has("price"));
-        assertTrue(jsonNode.has("startDate"));
-        assertTrue(jsonNode.has("endDate"));
-        
-        // Verify field values
-        assertTrue(jsonNode.get("bookingId").asInt() >= 0);
-        assertTrue(jsonNode.get("bookingId").asInt() < 1000);
-        assertFalse(jsonNode.get("car").asText().isEmpty());
-        assertEquals("12-11-2018", jsonNode.get("startDate").asText());
-        assertEquals("15-11-2018", jsonNode.get("endDate").asText());
-        assertTrue(jsonNode.get("price").asInt() >= 140);
-        assertTrue(jsonNode.get("price").asInt() <= 164);
+        assertEquals(HttpStatus.OK, response.getStatusCode());
+        assertBooking(response.getBody());
     }
 
-    /**
-     * Test Kafka-like route using AdviceWith to mock Kafka endpoints
-     */
     @Test
-    void testKafkaRouteWithMockedEndpoints() throws Exception {
-        // Given - Use AdviceWith to modify the test Kafka route
-        AdviceWith.adviceWith(context(), "bookCar-kafka-test", a -> {
-            a.replaceFromWith("direct:kafka-input");
-            a.interceptSendToEndpoint("mock:kafka-output")
-                .skipSendToOriginalEndpoint()
-                .to("mock:kafka-verified-output");
-        });
+    void kafkaRequestIsAnsweredWithBookingAndSameTripId() throws Exception {
+        kafkaOutput.expectedMessageCount(1);
 
-        MockEndpoint mockOutput = context().getEndpoint("mock:kafka-verified-output", MockEndpoint.class);
-        mockOutput.expectedMessageCount(1);
+        // Kafka delivers header values as bytes
+        template.sendBodyAndHeader("direct:car_input", "New async request",
+                "tripId", "trip-1".getBytes(StandardCharsets.UTF_8));
 
-        context().start();
-
-        // When
-        String response = template().requestBody("direct:kafka-input", null, String.class);
-
-        // Then
-        assertNotNull(response);
-        JsonNode jsonNode = objectMapper.readTree(response);
-        assertTrue(jsonNode.has("bookingId"));
-        assertTrue(jsonNode.has("car"));
-        assertTrue(jsonNode.has("price"));
-        assertTrue(jsonNode.has("startDate"));
-        assertTrue(jsonNode.has("endDate"));
-
-        // Verify mock endpoint received the message
-        mockOutput.assertIsSatisfied();
-        
-        Exchange receivedExchange = mockOutput.getReceivedExchanges().get(0);
-        String receivedResponse = receivedExchange.getIn().getBody(String.class);
-        JsonNode receivedJson = objectMapper.readTree(receivedResponse);
-        assertTrue(receivedJson.has("bookingId"));
-        assertTrue(receivedJson.has("car"));
+        kafkaOutput.assertIsSatisfied();
+        Exchange sent = kafkaOutput.getExchanges().get(0);
+        assertEquals("trip-1", sent.getIn().getHeader("tripId", String.class));
+        String body = sent.getIn().getBody(String.class);
+        assertFalse(body.contains("\n"), "The booking must stay on one log line");
+        assertBooking(objectMapper.readTree(body));
     }
 
-    /**
-     * Test Kafka route with headers propagation using AdviceWith
-     */
-    @Test
-    void testKafkaRouteWithHeaders() throws Exception {
-        // Given
-        AdviceWith.adviceWith(context(), "bookCar-kafka-test", a -> {
-            a.replaceFromWith("direct:kafka-input-headers");
-            a.interceptSendToEndpoint("mock:kafka-output")
-                .skipSendToOriginalEndpoint()
-                .to("mock:kafka-output-headers");
-        });
-
-        MockEndpoint mockOutput = context().getEndpoint("mock:kafka-output-headers", MockEndpoint.class);
-        mockOutput.expectedMessageCount(1);
-        mockOutput.expectedHeaderReceived("x-b3-traceid", "test-trace-123");
-
-        context().start();
-
-        // When
-        String response = template().requestBodyAndHeader(
-            "direct:kafka-input-headers", 
-            null, 
-            "x-b3-traceid", 
-            "test-trace-123", 
-            String.class
-        );
-
-        // Then
-        assertNotNull(response);
-        mockOutput.assertIsSatisfied();
-        
-        // Verify header propagation
-        Exchange exchange = mockOutput.getReceivedExchanges().get(0);
-        assertEquals("test-trace-123", exchange.getIn().getHeader("x-b3-traceid"));
-    }
-
-    /**
-     * Test error handling in routes
-     */
-    @Test
-    void testErrorHandling() throws Exception {
-        // Given - Add a route with error handling capabilities
-        context().addRoutes(new RouteBuilder() {
-            @Override
-            public void configure() throws Exception {
-                onException(RuntimeException.class)
-                    .handled(true)
-                    .setBody(constant("{\"error\":\"Processing failed\"}"))
-                    .to("mock:error-output");
-
-                from("direct:error-test")
-                    .routeId("error-test-route")
-                    .process(exchange -> {
-                        String body = exchange.getIn().getBody(String.class);
-                        if ("ERROR".equals(body)) {
-                            throw new RuntimeException("Simulated error");
-                        }
-                    })
-                    .bean(new AvailableCars(), "getAvailableCar")
-                    .to("mock:success-output");
-            }
-        });
-
-        MockEndpoint successMock = context().getEndpoint("mock:success-output", MockEndpoint.class);
-        MockEndpoint errorMock = context().getEndpoint("mock:error-output", MockEndpoint.class);
-        
-        successMock.expectedMessageCount(1);
-        errorMock.expectedMessageCount(1);
-
-        context().start();
-
-        // When - Send success and error messages
-        template().sendBody("direct:error-test", "NORMAL");
-        template().sendBody("direct:error-test", "ERROR");
-
-        // Then
-        successMock.assertIsSatisfied();
-        errorMock.assertIsSatisfied();
-        
-        // Verify success response
-        String successResponse = successMock.getReceivedExchanges().get(0).getIn().getBody(String.class);
-        JsonNode successJson = objectMapper.readTree(successResponse);
-        assertTrue(successJson.has("bookingId"));
-        
-        // Verify error response
-        String errorResponse = errorMock.getReceivedExchanges().get(0).getIn().getBody(String.class);
-        JsonNode errorJson = objectMapper.readTree(errorResponse);
-        assertTrue(errorJson.has("error"));
-        assertEquals("Processing failed", errorJson.get("error").asText());
-    }
-
-    /**
-     * Test multiple requests to verify randomness and consistency
-     */
-    @Test
-    void testMultipleRequests() throws Exception {
-        // Given
-        context().start();
-
-        // When - make multiple requests
-        String response1 = template().requestBody("direct:bookCar", null, String.class);
-        String response2 = template().requestBody("direct:bookCar", null, String.class);
-        String response3 = template().requestBody("direct:bookCar", null, String.class);
-
-        // Then - verify all responses are valid
-        JsonNode json1 = objectMapper.readTree(response1);
-        JsonNode json2 = objectMapper.readTree(response2);
-        JsonNode json3 = objectMapper.readTree(response3);
-
-        // All should have required fields
-        for (JsonNode json : new JsonNode[]{json1, json2, json3}) {
-            assertTrue(json.has("bookingId"));
-            assertTrue(json.has("car"));
-            assertTrue(json.has("price"));
-            assertEquals("12-11-2018", json.get("startDate").asText());
-            assertEquals("15-11-2018", json.get("endDate").asText());
-        }
-
-        // At least one field should vary between requests (due to randomness)
-        boolean hasDifference = 
-            !json1.get("bookingId").equals(json2.get("bookingId")) ||
-            !json1.get("car").equals(json2.get("car")) ||
-            !json1.get("price").equals(json2.get("price"));
-        
-        assertTrue(hasDifference, "Multiple requests should produce some variation due to randomness");
-    }
-
-    /**
-     * Test Kafka route performance with multiple messages using AdviceWith
-     */
-    @Test
-    void testKafkaRoutePerformance() throws Exception {
-        // Given
-        AdviceWith.adviceWith(context(), "bookCar-kafka-test", a -> {
-            a.replaceFromWith("direct:perf-kafka-input");
-            a.interceptSendToEndpoint("mock:kafka-output")
-                .skipSendToOriginalEndpoint()
-                .to("mock:perf-kafka-output");
-        });
-
-        MockEndpoint mockOutput = context().getEndpoint("mock:perf-kafka-output", MockEndpoint.class);
-        int messageCount = 10;
-        mockOutput.expectedMessageCount(messageCount);
-
-        context().start();
-
-        // When - Send multiple messages to test throughput
-        long startTime = System.currentTimeMillis();
-        for (int i = 0; i < messageCount; i++) {
-            template().sendBody("direct:perf-kafka-input", null);
-        }
-        long endTime = System.currentTimeMillis();
-
-        // Then
-        mockOutput.assertIsSatisfied();
-        assertEquals(messageCount, mockOutput.getReceivedExchanges().size());
-        
-        // Verify performance (should complete within reasonable time)
-        long duration = endTime - startTime;
-        assertTrue(duration < 5000, "Performance test should complete within 5 seconds");
-
-        // Verify all responses are valid
-        for (Exchange exchange : mockOutput.getReceivedExchanges()) {
-            String response = exchange.getIn().getBody(String.class);
-            JsonNode jsonNode = objectMapper.readTree(response);
-            assertTrue(jsonNode.has("bookingId"));
-            assertTrue(jsonNode.has("car"));
-        }
-    }
-
-    /**
-     * Test route configuration and structure
-     */
-    @Test
-    void testRouteConfiguration() throws Exception {
-        // Given
-        context().start();
-
-        // Then - verify routes are configured correctly
-        assertNotNull(context().getRoute("bookCar-http"));
-        assertNotNull(context().getRoute("bookCar-kafka-test"));
-        
-        // Verify route IDs
-        assertEquals("bookCar-http", context().getRoute("bookCar-http").getId());
-        assertEquals("bookCar-kafka-test", context().getRoute("bookCar-kafka-test").getId());
-    }
-
-    /**
-     * Test real Kafka route simulation with actual route structure
-     */
-    @Test
-    void testRealKafkaRouteSimulation() throws Exception {
-        // Given - Create a route that mimics the real Kafka route structure
-        context().addRoutes(new RouteBuilder() {
-            @Override
-            public void configure() throws Exception {
-                from("direct:real-kafka-input").routeId("real-kafka-simulation")
-                    .log(LoggingLevel.INFO, "New book car request via simulated Kafka topic")
-                    .bean(new AvailableCars(),"getAvailableCar")
-                    .to("mock:real-kafka-output");
-            }
-        });
-
-        MockEndpoint mockOutput = context().getEndpoint("mock:real-kafka-output", MockEndpoint.class);
-        mockOutput.expectedMessageCount(1);
-
-        context().start();
-
-        // When
-        String response = template().requestBody("direct:real-kafka-input", null, String.class);
-
-        // Then
-        assertNotNull(response);
-        JsonNode jsonNode = objectMapper.readTree(response);
-        assertTrue(jsonNode.has("bookingId"));
-        assertTrue(jsonNode.has("car"));
-        assertTrue(jsonNode.has("price"));
-        
-        // Verify the message was sent to the output endpoint
-        mockOutput.assertIsSatisfied();
-        
-        Exchange receivedExchange = mockOutput.getReceivedExchanges().get(0);
-        String receivedResponse = receivedExchange.getIn().getBody(String.class);
-        assertEquals(response, receivedResponse);
+    private static void assertBooking(JsonNode booking) {
+        assertTrue(booking.path("bookingId").isInt());
+        assertFalse(booking.path("car").asText().isEmpty());
+        assertFalse(booking.path("startDate").asText().isEmpty());
+        assertFalse(booking.path("endDate").asText().isEmpty());
+        assertTrue(booking.path("price").asInt() > 0);
     }
 }

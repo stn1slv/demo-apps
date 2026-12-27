@@ -51,6 +51,10 @@ docker-compose -f compose.yml -f compose.infra.yml up --remove-orphans
 ```
 docker-compose -f compose.yml -f compose.demo-apps.yml up
 ```
+This uses the published images. To run your local source code instead, add `--build`:
+```
+docker-compose -f compose.yml -f compose.demo-apps.yml up --build
+```
 ## Testing
 Testing tools are following:
 - Any HTTP client (web browser, curl, httpie, postman etc.)
@@ -60,9 +64,22 @@ Sync communication (over HTTP):
 ```
 curl http://127.0.0.1:8080/camel/bookTrip
 ```
+If a booking app is down or too slow, the response is `502` with a JSON error. You can stop one app (for example `docker stop hotel-booking-app`) to see a failed trace in Jaeger.
+
 Async communication (over Kafka):
 ```
 curl http://127.0.0.1:8080/camel/asyncBookTrip
+```
+The response is `202` with a `tripId`. The trip booking app sends this ID in a Kafka header, and the other apps return it, so responses of parallel requests are not mixed. The result is written to the log of the trip booking app:
+```
+docker logs trip-booking-app | grep <tripId>
+```
+If not all three responses arrive within 10 seconds (`trip.aggregation.timeout`), the app logs an incomplete trip as a warning.
+
+#### Unit tests
+The tests run the real Camel routes and need no Kafka broker:
+```
+mvn -f TripBooking/pom.xml test
 ```
 #### Apache JMeter
 You can find JMeter project by [the link](TripBooking/Demo.jmx).
