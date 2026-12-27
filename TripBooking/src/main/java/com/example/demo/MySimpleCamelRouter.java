@@ -94,9 +94,11 @@ public class MySimpleCamelRouter extends RouteBuilder {
                         TRIP_ID, exchange.getIn().getHeader(TRIP_ID, String.class),
                         "status", "accepted"));
 
-        from("kafka:car_output").routeId("bookTrip-kafka-car").to("seda:tripAggregator");
-        from("kafka:flight_output").routeId("bookTrip-kafka-flight").to("seda:tripAggregator");
-        from("kafka:hotel_output").routeId("bookTrip-kafka-hotel").to("seda:tripAggregator");
+        for (String supplier : Trips.SUPPLIERS) {
+            from("kafka:" + supplier + "_output").routeId("bookTrip-kafka-" + supplier)
+                    .setHeader(KafkaRepliesAggregationStrategy.SUPPLIER, constant(supplier))
+                    .to("seda:tripAggregator");
+        }
 
         // Kafka delivers header values as bytes, so convert the correlation key to a String
         from("seda:tripAggregator").routeId("bookTrip-kafka-response")
@@ -108,11 +110,10 @@ public class MySimpleCamelRouter extends RouteBuilder {
                                 .to("direct:compensate")
                         .end()
                 .end()
-                .aggregate(header(TRIP_ID).convertToString(), new MergeAggregationStrategy())
+                .aggregate(header(TRIP_ID).convertToString(), new KafkaRepliesAggregationStrategy())
                 .ignoreInvalidCorrelationKeys()
                 .closeCorrelationKeyOnCompletion(10_000)
-                // The message that opens the group and three responses
-                .completionSize(4)
+                .completionPredicate(KafkaRepliesAggregationStrategy::isComplete)
                 .completionTimeout(method(this, "millisUntilDeadline"))
                 .choice()
                         .when(simple("${headerAs(operation, String)} == 'book'"))

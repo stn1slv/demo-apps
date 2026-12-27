@@ -31,7 +31,6 @@ public class TripRoutes extends RouteBuilder {
 
     /** The headers can be replaced by the calls to the booking apps, so the routes keep the trip ID in a property. */
     private static final String TRIP_ID = MySimpleCamelRouter.TRIP_ID;
-    private static final List<String> SUPPLIERS = List.of("car", "flight", "hotel");
 
     private final Trips trips;
     private final ObjectMapper objectMapper;
@@ -145,7 +144,7 @@ public class TripRoutes extends RouteBuilder {
 
         // Calls all booking apps at the same time. The result is a list with one reply per app, also after an error.
         from("direct:callSuppliers").routeId("callSuppliers")
-                .split(constant(SUPPLIERS), new GroupedBodyAggregationStrategy()).parallelProcessing()
+                .split(constant(Trips.SUPPLIERS), new GroupedBodyAggregationStrategy()).parallelProcessing()
                         .setProperty("supplier", body())
                         .process(this::setCall)
                         .doTry()

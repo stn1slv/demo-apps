@@ -172,11 +172,12 @@ class MySimpleCamelRouterTest {
     }
 
     @Test
-    void asyncResponsesOfParallelTripsAreNotMixed() throws Exception {
+    void asyncResponsesOfParallelTripsAreNotMixedOrCountedTwice() throws Exception {
         trips.expectedMessageCount(2);
         Map<String, Object> trip1 = requestAsyncTrip();
         Map<String, Object> trip2 = requestAsyncTrip();
 
+        reply("car", trip1);
         reply("car", trip1);
         reply("car", trip2);
         reply("flight", trip2);
@@ -186,7 +187,7 @@ class MySimpleCamelRouterTest {
 
         trips.assertIsSatisfied();
         for (Exchange trip : trips.getExchanges()) {
-            assertEquals("size", trip.getProperty(Exchange.AGGREGATED_COMPLETED_BY));
+            assertEquals("predicate", trip.getProperty(Exchange.AGGREGATED_COMPLETED_BY));
             assertTrip(objectMapper.readTree(trip.getIn().getBody(String.class)),
                     trip.getProperty(Exchange.AGGREGATED_CORRELATION_KEY, String.class));
         }

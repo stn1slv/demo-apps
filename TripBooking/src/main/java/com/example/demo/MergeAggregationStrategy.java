@@ -11,8 +11,7 @@ public class MergeAggregationStrategy implements org.apache.camel.AggregationStr
         }
         String oldPayload = oldExchange.getIn().getBody(String.class);
         String newPayload = newExchange.getIn().getBody(String.class);
-        // The message that opens a Kafka group has no body
-        String result = oldPayload == null ? newPayload : oldPayload + ", " + newPayload;
+        String result = oldPayload + ", " + newPayload;
         oldExchange.getIn().setBody(result);
         return oldExchange;
     }
@@ -20,7 +19,7 @@ public class MergeAggregationStrategy implements org.apache.camel.AggregationStr
     @Override
     public void onCompletion(Exchange exchange) {
         String payload = exchange.getIn().getBody(String.class);
-        String result = payload == null ? "[]" : "["+payload+"]";
+        String result = "["+payload+"]";
         exchange.getIn().setBody(result);
     }
 }

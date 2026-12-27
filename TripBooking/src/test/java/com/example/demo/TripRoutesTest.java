@@ -225,6 +225,19 @@ class TripRoutesTest {
     }
 
     @Test
+    void repeatedReplyDoesNotReplaceTheMissingOne() throws Exception {
+        Map<String, Object> headers = createAsync();
+
+        reply("car", 201, headers);
+        reply("car", 201, headers);
+        reply("flight", 201, headers);
+        reply("hotel", 409, headers);
+
+        awaitStatus(id(headers), "REJECTED");
+        awaitBookingsCancelled(id(headers));
+    }
+
+    @Test
     void lateAsyncReplyIsCompensated() throws Exception {
         Map<String, Object> headers = createAsync();
         reply("car", 201, headers);

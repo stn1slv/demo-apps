@@ -14,8 +14,8 @@ import com.fasterxml.jackson.databind.JsonNode;
 /** All trips and their state, kept in memory. */
 @Component
 public class Trips {
-    /** Number of booking apps that must answer. */
-    private static final int SUPPLIERS = 3;
+    /** The booking apps that must all confirm a trip. */
+    static final List<String> SUPPLIERS = List.of("car", "flight", "hotel");
 
     private final Map<String, Trip> trips = new LinkedHashMap<>();
 
@@ -44,15 +44,15 @@ public class Trips {
 
     private static Trip completed(Trip trip, List<Reply> replies) {
         List<Reply> failed = replies.stream().filter(reply -> !reply.isSuccessful()).toList();
-        if (failed.isEmpty() && replies.size() == SUPPLIERS) {
-            Map<String, JsonNode> bookings = new LinkedHashMap<>();
-            replies.forEach(reply -> bookings.put(reply.supplier(), reply.body()));
+        Map<String, JsonNode> bookings = new LinkedHashMap<>();
+        replies.stream().filter(Reply::isSuccessful).forEach(reply -> bookings.put(reply.supplier(), reply.body()));
+        if (failed.isEmpty() && bookings.keySet().containsAll(SUPPLIERS)) {
             int totalPrice = bookings.values().stream().mapToInt(booking -> booking.path("price").asInt()).sum();
             return new Trip(trip.tripId(), Status.CONFIRMED, trip.request(), bookings, totalPrice, null);
         }
         Status status = failed.stream().anyMatch(Reply::isRefused) ? Status.REJECTED : Status.FAILED;
         String error = failed.isEmpty()
-                ? "Only " + replies.size() + " of " + SUPPLIERS + " booking apps answered in time"
+                ? "Only " + bookings.size() + " of " + SUPPLIERS.size() + " booking apps answered in time"
                 : failed.stream().map(Reply::error).collect(Collectors.joining("; "));
         return new Trip(trip.tripId(), status, trip.request(), null, null, error);
     }
