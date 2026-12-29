@@ -33,6 +33,8 @@ Each app runs with the OpenTelemetry Java agent and `camel-opentelemetry-starter
 
 The agent's runtime (JVM) metrics are turned off with `OTEL_INSTRUMENTATION_RUNTIME_TELEMETRY_ENABLED=false`, because Micrometer already exports JVM metrics under the same Prometheus names.
 
+The `OTEL_*` variables are only for the agent. Spring Boot 4.1 can read them too and would then send the Micrometer metrics to the gRPC port of `OTEL_EXPORTER_OTLP_ENDPOINT`, so `management.opentelemetry.map-environment-variables=false` turns this off in `application.properties`.
+
 Prometheus scrapes the collector, not the apps, so the app's `service.name` (`OTEL_SERVICE_NAME`) appears as the `exported_job` label. The dashboard panels and the Jaeger trace-to-metrics link filter on this label. The dashboard's Application variable and the Jaeger link take their value from the `application` resource attribute (`OTEL_RESOURCE_ATTRIBUTES`). So `OTEL_SERVICE_NAME` and `application` must stay equal for each app; if they differ, the whole dashboard and the Jaeger link show no data.
 
 ## Running

@@ -21,9 +21,9 @@ import org.apache.camel.EndpointInject;
 import org.apache.camel.ProducerTemplate;
 import org.apache.camel.builder.AdviceWith;
 import org.apache.camel.component.mock.MockEndpoint;
-import org.apache.camel.test.spring.junit5.CamelSpringBootTest;
-import org.apache.camel.test.spring.junit5.MockEndpointsAndSkip;
-import org.apache.camel.test.spring.junit5.UseAdviceWith;
+import org.apache.camel.test.spring.junit6.CamelSpringBootTest;
+import org.apache.camel.test.spring.junit6.MockEndpointsAndSkip;
+import org.apache.camel.test.spring.junit6.UseAdviceWith;
 import org.awaitility.Awaitility;
 import org.junit.jupiter.api.AfterAll;
 import org.junit.jupiter.api.BeforeAll;
@@ -33,8 +33,9 @@ import org.junit.jupiter.params.ParameterizedTest;
 import org.junit.jupiter.params.provider.NullSource;
 import org.junit.jupiter.params.provider.ValueSource;
 import org.springframework.beans.factory.annotation.Autowired;
+import org.springframework.boot.resttestclient.TestRestTemplate;
+import org.springframework.boot.resttestclient.autoconfigure.AutoConfigureTestRestTemplate;
 import org.springframework.boot.test.context.SpringBootTest;
-import org.springframework.boot.test.web.client.TestRestTemplate;
 import org.springframework.http.HttpEntity;
 import org.springframework.http.HttpMethod;
 import org.springframework.http.HttpStatus;
@@ -43,11 +44,12 @@ import org.springframework.test.annotation.DirtiesContext;
 import org.springframework.test.context.DynamicPropertyRegistry;
 import org.springframework.test.context.DynamicPropertySource;
 
-import com.fasterxml.jackson.databind.JsonNode;
+import tools.jackson.databind.JsonNode;
 import com.sun.net.httpserver.HttpServer;
 
 /** Runs the real routes against local HTTP stubs of the booking apps. Only the Kafka endpoints are replaced. */
 @CamelSpringBootTest
+@AutoConfigureTestRestTemplate
 @SpringBootTest(webEnvironment = SpringBootTest.WebEnvironment.RANDOM_PORT, properties = {
         "camel.component.kafka.brokers=localhost:9092",
         "trip.aggregation.timeout=1500"
@@ -144,7 +146,7 @@ class TripRoutesTest {
         String id = created.getBody().path("tripId").asText();
         assertEquals("/camel/trips/" + id, created.getHeaders().getFirst("Location"));
         assertEquals("CONFIRMED", status(id));
-        assertTrue(http.getForObject("/camel/trips", JsonNode.class).findValuesAsText("tripId").contains(id));
+        assertTrue(http.getForObject("/camel/trips", JsonNode.class).findValuesAsString("tripId").contains(id));
 
         var cancelled = cancel(id);
 
